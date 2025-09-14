@@ -9,7 +9,7 @@
     --fg:#2b2b2b; --bg:#f7f4ef; --accent:#333; --muted:#6f6a63; --panel:#fff; --frame:#262626;
     --pad: clamp(10px, 2.5vw, 16px);
   }
-  /* Permanent invertiert: betrifft gesamte Seite inkl. Canvas/Overlays */
+  /* Permanent invertiert: gesamte Seite inkl. Canvas/Overlays */
   html{ background:var(--bg); color:var(--fg); filter: invert(1) hue-rotate(180deg); }
   body{ font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; margin:0; padding:var(--pad); padding-bottom: calc(env(safe-area-inset-bottom) + var(--pad)); }
   h1{ margin:0 0 8px; font-size:clamp(18px,4.5vw,24px); }
@@ -42,6 +42,7 @@
   .card h3{ margin:0 0 8px; font-size:clamp(16px,4.5vw,20px); }
   .card p{ margin:0 0 12px; font-size:clamp(14px,4vw,16px); }
   .card .actions{ display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; }
+
   .row{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
   .chips{ display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
   .chip{ padding:8px 10px; border:1px solid var(--accent); border-radius:999px; background:#fff; cursor:pointer; font-size:clamp(12px,3.8vw,14px); }
@@ -54,7 +55,7 @@
 
   <div class="topbar">
     <div class="kpi">
-      <div class="bar-wrap">Hunger (niedrig gut)<div class="bar"><i id="hungerFill"></i></div></div>
+      <div class="bar-wrap">Sättigung (hoch gut)<div class="bar"><i id="hungerFill"></i></div></div>
       <div class="bar-wrap">Laune (hoch gut)<div class="bar"><i id="funFill"></i></div></div>
       <div class="bar-wrap">Gesundheit<div class="bar"><i id="healthFill"></i></div></div>
       <div class="bar-wrap">Energie<div class="bar"><i id="energyFill"></i></div></div>
@@ -79,12 +80,13 @@
     <button id="btnB">💞 Interagieren</button>
     <button id="btnC">🧹 Pflege</button>
     <button id="btnProfile" title="Profil wählen / wechseln">🐣 Profil</button>
+    <button id="btnDelete" title="Savegame löschen & neu starten">🗑️ Save löschen</button>
     <button id="btnCozy" title="Hintergrunddeko">🧸 Deko an</button>
     <button id="btnRestart">🔄 Neustart</button>
   </div>
 
   <div class="frame"><canvas id="game" width="560" height="350"></canvas></div>
-  <div class="hint" id="hint">Permanent invertiert. Mobile Cozy-Idle: Realzeit-Drifts, Autosave pro Name, Offline-Fortschritt.</div>
+  <div class="hint" id="hint">Permanent invertiert. Mobile Cozy-Idle mit Sättigung, Profil-Autosave pro Name und „Save löschen“-Reset.</div>
 
   <!-- Random-Event Overlay -->
   <div class="overlay" id="overlay">
@@ -113,7 +115,7 @@
 /* ---------------------- Mobile Canvas (HiDPI) ---------------------- */
 const { init, GameLoop } = kontra;
 const { canvas, context: ctx } = init('game');
-let CW = 560, CH = 350; // CSS-Pixel
+let CW = 560, CH = 350;
 function resizeCanvas(){
   const rect = canvas.getBoundingClientRect();
   const dpr  = Math.min(window.devicePixelRatio || 1, 2);
@@ -130,7 +132,7 @@ const $ = id => document.getElementById(id);
 const hungerFill=$('hungerFill'), funFill=$('funFill'), healthFill=$('healthFill'), energyFill=$('energyFill');
 const lvlEl=$('lvl'), ptsEl=$('pts'), streakEl=$('streak'), hintEl=$('hint'), petNameEl=$('petName');
 const btnA=$('btnA'), btnB=$('btnB'), btnC=$('btnC'), btnRestart=$('btnRestart');
-const btnCozy=$('btnCozy'), btnProfile=$('btnProfile'), paceSel=$('pace');
+const btnCozy=$('btnCozy'), btnProfile=$('btnProfile'), btnDelete=$('btnDelete'), paceSel=$('pace');
 const overlay=$('overlay'), qTitle=$('qTitle'), qText=$('qText'), qActions=$('qActions');
 const pOverlay=$('profileOverlay'), nameInput=$('nameInput'), profilesList=$('profilesList'),
       btnProfileOK=$('btnProfileOK'), btnProfileCancel=$('btnProfileCancel');
@@ -145,7 +147,7 @@ const BASE = {
     { key:'glucke', label:'Glucke', hungerUpHr:10, funDownHr:6, energyDownHr:3, healthUpMul:.7, healthDownMul:1.8, eventEveryMin:22, pointsTarget:999999, hatchRule:false }
   ],
   starvingAt:98, grumpyHunger:78, grumpyFun:18,
-  /* Füttern-Fix: Hunger ↓, Laune/Health/Energie ↑ */
+  /* Füttern: Sättigung hoch (intern: Hunger runter), Wohlbefinden rauf */
   feedDelta:-20, feedFun:+4, feedEnergy:+8, feedHealth:+4,
   bondFun:+14,  bondHunger:+5, bondEnergy:-6,
   careHealth:+12, careFun:+3,  careEnergy:-8,
@@ -177,12 +179,12 @@ const QUESTIONS = [
 let decoOn = true;
 let t = 0, pulse = 0, mood = 'neutral', paused = false;
 let stageIndex = 0; // 0: Ei
-let hunger = 50, fun = 50, health = 85, energy = 70;
+let hunger = 50, fun = 50, health = 85, energy = 70; // intern: 0=voll, 100=sehr hungrig
 let points = 0, streak = 0;
 let cracked=false, hatchTimer=0;
 let minutesSinceEvent = 0, lastEventAt=-999;
 let pace = 'cozy';
-let lastWall = Date.now(); // Realzeit
+let lastWall = Date.now();
 let starveAccumSec = 0;
 
 /* ---------------------- Profile (per Name) ---------------------- */
@@ -246,6 +248,18 @@ function save(){
   localStorage.setItem(LAST, profileSlug);
 }
 
+/* Savegame löschen & neu starten (Name bleibt) */
+function deleteSaveAndRestart(){
+  if (!profileSlug){ openProfileOverlay(true); return; }
+  const yes = confirm(`Savegame von „${profileName}“ löschen und neu starten?`);
+  if (!yes) return;
+  localStorage.removeItem(keyFor(profileSlug));
+  // LAST beibehalten, frisches Spiel mit gleichem Namen
+  newGameFor(profileName);
+  save();
+  hint('Savegame gelöscht. Neues Spiel gestartet.','success');
+}
+
 /* Profile UI */
 function openProfileOverlay(allowCancel){
   pOverlay.style.display='flex';
@@ -290,6 +304,7 @@ function S(){ const s=BASE.stages[stageIndex]; const m=RATE[pace].mul, ev=RATE[p
   return { ...s, hungerUpHr:s.hungerUpHr*m, funDownHr:s.funDownHr*m, energyDownHr:s.energyDownHr*m,
            eventEveryMin:s.eventEveryMin*ev, healthUpMul:s.healthUpMul, healthDownMul:s.healthDownMul, regenMul:rg }; }
 function setHUD(){
+  /* Sättigung = 100 - Hunger → Balken zeigt Sättigung */
   hungerFill.style.width = (100 - hunger) + '%';
   funFill.style.width    = fun + '%';
   healthFill.style.width = health + '%';
@@ -311,14 +326,14 @@ function evaluateMood(){
 function perHour(x){ return x/3600; }
 function driftSeconds(sec){
   const s=S();
-  hunger = clamp(hunger + perHour(s.hungerUpHr)*sec, 0,100);
+  hunger = clamp(hunger + perHour(s.hungerUpHr)*sec, 0,100);          // Sättigung sinkt ⇒ Hunger steigt langsam
   fun    = clamp(fun - perHour(s.funDownHr)*sec, 0,100);
   energy = clamp(energy + perHour(BASE.energyUpRestHr*s.regenMul)*sec - perHour(s.energyDownHr)*sec, 0,100);
 
   const m=evaluateMood();
-  if (m==='happy')    health = clamp(health + perHour(BASE.healthUpHappyHr * s.healthUpMul)*sec, 0,100);
-  else if (m==='grumpy')  health = clamp(health + perHour(BASE.healthDownGrumpyHr * s.healthDownMul)*sec, 0,100);
-  else if (m==='starving'){ health = clamp(health + perHour(BASE.healthDownStarvingHr * s.healthDownMul)*sec, 0,100); starveAccumSec += sec; }
+  if (m==='happy')         health = clamp(health + perHour(BASE.healthUpHappyHr * s.healthUpMul)*sec, 0,100);
+  else if (m==='grumpy')   health = clamp(health + perHour(BASE.healthDownGrumpyHr * s.healthDownMul)*sec, 0,100);
+  else if (m==='starving'){health = clamp(health + perHour(BASE.healthDownStarvingHr * s.healthDownMul)*sec, 0,100); starveAccumSec += sec; }
   else { starveAccumSec = Math.max(0, starveAccumSec - sec*0.3); }
 }
 function pointsTick(sec){ points += (BASE.points.perMin/60)*sec; }
@@ -338,10 +353,10 @@ function checkDeath(){
   if (evaluateMood()==='dead'){ btnRestart.style.display='inline-block'; hint('Game Over (langes Verhungern). Neustart möglich.','danger'); paused=true; }
 }
 
-/* ---------------------- Actions (inkl. Fütter-Fix) ---------------------- */
+/* ---------------------- Actions ---------------------- */
 function actFeed(){ if (paused || evaluateMood()==='dead') return;
   const preH=hunger;
-  hunger=clamp(hunger + BASE.feedDelta,0,100);   // ↓ Hunger
+  hunger=clamp(hunger + BASE.feedDelta,0,100);   // ↓ Hunger ⇒ ↑ Sättigung
   fun   =clamp(fun    + BASE.feedFun,0,100);     // ↑ Laune
   health=clamp(health + BASE.feedHealth,0,100);  // ↑ Gesundheit
   energy=clamp(energy + BASE.feedEnergy,0,100);  // ↑ Energie
@@ -352,7 +367,7 @@ function actFeed(){ if (paused || evaluateMood()==='dead') return;
 function actBond(){ if (paused || evaluateMood()==='dead') return;
   const preF=fun, preE=energy;
   fun=clamp(fun + BASE.bondFun,0,100);
-  hunger=clamp(hunger + BASE.bondHunger,0,100);
+  hunger=clamp(hunger + BASE.bondHunger,0,100);  // Interaktion kostet etwas Sättigung
   energy=clamp(energy + BASE.bondEnergy,0,100);
   pulse=1.1;
   const good = preF<70 && preE>20; points += good?BASE.points.goodAct:BASE.points.wrongAct; streak = good?streak+1:0;
@@ -424,7 +439,7 @@ function renderDeco(dt){
   }
 }
 
-/* ---------------------- Renderers (nutzen CW/CH) ---------------------- */
+/* ---------------------- Renderers ---------------------- */
 function renderEgg(){
   const cx=CW/2, cy=CH/2+10;
   const wobble=Math.sin(t*2.5)*0.04 + (pulse? pulse*0.06:0);
@@ -527,6 +542,7 @@ btnA.addEventListener('click', actFeed);
 btnB.addEventListener('click', actBond);
 btnC.addEventListener('click', actCare);
 btnRestart.addEventListener('click', ()=>{ if(profileSlug){ localStorage.removeItem(keyFor(profileSlug)); } localStorage.removeItem('tfi_last_profile'); location.reload(); });
+btnDelete.addEventListener('click', deleteSaveAndRestart);
 btnCozy.addEventListener('click', ()=>{ decoOn=!decoOn; btnCozy.textContent = decoOn?'🧸 Deko an':'🧸 Deko aus'; save(); });
 paceSel.addEventListener('change', e=>{ pace=e.target.value; hint('Tempo auf '+pace+' gesetzt.'); save(); });
 
@@ -547,7 +563,7 @@ const loop = GameLoop({
   }
 });
 loop.start();
-setHUD(); hint('Permanent invertiert. Profil über „🐣 Profil“ anlegen/wechseln.');
+setHUD(); hint('Sättigung aktiv. Profil über „🐣 Profil“. Save-Reset via „🗑️ Save löschen“.');
 
 /* iOS dbl-tap zoom guard */
 document.addEventListener('touchend', e=>{
